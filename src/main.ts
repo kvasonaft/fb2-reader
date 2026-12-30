@@ -1,5 +1,5 @@
 /*
- * The entire plugin lives in this single file.
+ * Obsidian integration and FB2 rendering.
  *
  * File map (in order):
  *   1. Imports.
@@ -13,6 +13,8 @@
  *   8. Fb2SettingTab — the plugin settings tab.
  */
 
+import { Footnotes } from "./footnotes";
+import { PageRenderer } from "./page-renderer";
 import {
 	App,
 	base64ToArrayBuffer,
@@ -113,7 +115,7 @@ const DEFAULT_SETTINGS: Fb2Settings = {
 	lineHeight: 1.5,
 	theme: "",
 	textColor: "",
-	readingMode: "scroll",
+	readingMode: "paged",
 };
 
 // Text color presets for the settings dropdown: "color code → label".
@@ -333,6 +335,21 @@ class Fb2View extends FileView {
 	// Paged mode: the columns layer, current/total pages, the "X of Y" overlay
 	// and a resize watcher.
 	private bookEl: HTMLElement | null = null;
+	private notes?: Footnotes;
+	private paper?: PageRenderer;
+	private measuring = false;
+	private blocks?: HTMLElement[];
+	private bodyBlocks: HTMLElement[] = [];
+	private bodyIndexes: number[] = [];
+	private pendingTarget?: HTMLElement;
+	private pendingScroll?: number;
+	private settingsFrame = 0;
+	private geometryChanged = () => {
+		if (!this.bookEl || !this.positionRestored || !this.isPaged()) return;
+		this.paper?.invalidate();
+		this.resizing = true;
+		this.settleResizeDebounced();
+	};
 	private pageIndex = 0;
 	private pageCount = 1;
 	// The reading position: the block the reader's page opens with (-1 when
@@ -385,10 +402,12 @@ class Fb2View extends FileView {
 		this.registerDomEvent(this.contentEl, "scroll", () =>
 			this.savePositionDebounced()
 		);
-		// Paged-mode input. Every handler is a no-op in scroll mode. The
-		// content element is made focusable (tabindex -1) so it can receive
+		// The content element is made focusable (tabindex -1) so it can receive
 		// key events once the reader is clicked.
 		this.contentEl.tabIndex = -1;
+		const fonts = this.contentEl.ownerDocument.fonts;
+		fonts.addEventListener("loadingdone", this.geometryChanged);
+		this.register(() => fonts.removeEventListener("loadingdone", this.geometryChanged));
 		this.registerDomEvent(this.contentEl, "keydown", (e) => this.onKeyDown(e));
 		this.registerDomEvent(this.contentEl, "click", (e) => this.onViewClick(e));
 		// Re-paginate when the reader area changes size (window resize, sidebar
@@ -399,7 +418,11 @@ class Fb2View extends FileView {
 			// rendered (see pumpRenderQueue), so nothing is done for it here
 			// either — its events used to start a burst anchored on the front of
 			// the book, which then settled on top of the restored position.
-			if (!this.isPaged() || !this.bookEl || !this.positionRestored) return;
+			if (!this.isPaged()) {
+				this.finishScrollRestore();
+				return;
+			}
+			if (!this.bookEl || !this.positionRestored) return;
 			const w = this.contentEl.clientWidth;
 			const h = this.contentEl.clientHeight;
 			// lastWidth/lastHeight hold the size the book was actually laid out
@@ -414,11 +437,27 @@ class Fb2View extends FileView {
 			// and settleResize leaves the book alone until it has an area again.
 			if (!this.resizing) {
 				this.resizing = true;
-				this.beginReflow();
+				if (!this.paper) this.beginReflow();
+				this.paper?.cancel();
 			}
 			this.settleResizeDebounced();
 		});
 		this.resizeObserver.observe(this.contentEl);
+	}
+
+	private releaseLayout() {
+		this.contentEl.win.cancelAnimationFrame(this.settingsFrame);
+		this.savePositionDebounced.cancel();
+		this.paper?.destroy();
+		this.paper = undefined;
+		this.measuring = false;
+		this.blocks = undefined;
+		this.bodyBlocks = [];
+		this.bodyIndexes = [];
+		this.notes?.clear();
+		this.notes = undefined;
+		this.pendingTarget = undefined;
+		this.pendingScroll = undefined;
 	}
 
 	onunload(): void {
@@ -430,6 +469,7 @@ class Fb2View extends FileView {
 		this.settleResizeDebounced.cancel();
 		this.endReflow();
 		this.savePositionDebounced.run();
+		this.releaseLayout();
 		this.clearBinaries();
 		this.resizeObserver?.disconnect();
 		this.resizeObserver = null;
@@ -513,6 +553,7 @@ class Fb2View extends FileView {
 		this.endReflow();
 		this.renderQueue = [];
 		this.saveReadingPosition(file);
+		this.releaseLayout();
 		this.plugin.clearTocFor(this);
 		this.clearBinaries();
 		this.tocItems = [];
@@ -537,8 +578,9 @@ class Fb2View extends FileView {
 	// stored as an index into this list — more robust than a pixel offset,
 	// which changes with font or window size.
 	private getScrollBlocks(): HTMLElement[] {
+		if (this.blocks) return this.blocks;
 		return Array.from(
-			this.contentEl.querySelectorAll<HTMLElement>(
+			(this.bookEl ?? this.contentEl).querySelectorAll<HTMLElement>(
 				".fb2-p, .fb2-title, .fb2-subtitle, .fb2-verse, .fb2-image-block"
 			)
 		);
@@ -559,7 +601,7 @@ class Fb2View extends FileView {
 	private saveReadingPosition(file = this.file) {
 		// Before the restore the reader has not been placed anywhere yet, and
 		// what is on screen is just the book still loading.
-		if (!file || !this.positionRestored) return;
+		if (!file || !this.positionRestored || this.notes?.visiting || this.pendingScroll !== undefined) return;
 		if (this.isPaged()) {
 			this.savePagedPosition(file);
 			return;
@@ -580,18 +622,19 @@ class Fb2View extends FileView {
 	// Restore the position in scroll mode: scroll to the saved block. Paged
 	// mode has no separate restore step — the saved block becomes the anchor
 	// the very first layout is made for; see pumpRenderQueue.
-	private restoreScrollPosition(path: string) {
-		const pos = this.plugin.getPosition(path);
-		// By the next animation frame the browser has laid out all elements.
-		// contentEl.win is the window owning this view — the correct one
-		// when the reader lives in a popout window.
-		this.contentEl.win.requestAnimationFrame(() => {
-			this.positionRestored = true; // saving is allowed from here
-			if (!pos || pos.index <= 0) return;
-			const blocks = this.getScrollBlocks();
-			const target = blocks[Math.min(pos.index, blocks.length - 1)];
-			target?.scrollIntoView({ block: "start" });
-		});
+	private restoreScrollPosition(index: number) {
+		this.pendingScroll = index;
+		this.contentEl.win.cancelAnimationFrame(this.settingsFrame);
+		this.settingsFrame = this.contentEl.win.requestAnimationFrame(() => this.finishScrollRestore());
+	}
+
+	private finishScrollRestore() {
+		if (this.pendingScroll === undefined || !this.hasArea() || this.isPaged()) return;
+		const index = this.pendingScroll;
+		this.pendingScroll = undefined;
+		if (index <= 0) this.contentEl.scrollTop = 0;
+		else this.getScrollBlocks()[this.resolveAnchor(index)]?.scrollIntoView({ block: "start" });
+		this.positionRestored = true;
 	}
 
 	// Clamps a block index — a saved position, or the first block in view when
@@ -629,6 +672,7 @@ class Fb2View extends FileView {
 	// would push onto the next page. The 1px bias absorbs sub-pixel drift on
 	// blocks that sit a hair to the left of their column.
 	private pageOfElement(el: HTMLElement): number {
+		if (this.paper) return this.paper.pageOf(el);
 		const w = this.pageWidth();
 		if (!this.bookEl || w <= 0) return 0;
 		const bookLeft = this.bookEl.getBoundingClientRect().left;
@@ -677,11 +721,16 @@ class Fb2View extends FileView {
 	private applyModeClass() {
 		const paged = this.isPaged();
 		this.contentEl.toggleClass("fb2-paged", paged);
+		this.notes?.setLinks(!paged);
 		if (paged) {
 			if (!this.counterEl) {
 				this.counterEl = this.contentEl.createDiv({ cls: "fb2-page-counter" });
 			}
 		} else {
+			this.paper?.destroy();
+			this.paper = undefined;
+			this.measuring = false;
+			this.pendingTarget = undefined;
 			this.counterEl?.remove();
 			this.counterEl = null;
 			this.settleResizeDebounced.cancel();
@@ -701,7 +750,7 @@ class Fb2View extends FileView {
 
 	// Measure the layout, update the page count and put the reader on the page
 	// their anchor block landed on.
-	private recomputePagination() {
+	private recomputePagination(columnsOnly = false) {
 		const book = this.bookEl;
 		if (!book || !this.isPaged()) return;
 		const w = this.contentEl.clientWidth; // viewport width = one page step
@@ -720,6 +769,36 @@ class Fb2View extends FileView {
 			parseFloat(this.contentEl.win.getComputedStyle(book).fontSize) || 16;
 		const margin = Math.round(fs * 1.5);
 		const colW = Math.max(1, w - 2 * margin);
+		if (!columnsOnly && this.notes?.labels.size) {
+			if (!this.paper) {
+				book.setCssStyles({ width: "", transform: "", transition: "", columnWidth: "", columnGap: "", columnFill: "" });
+				this.notes.setLinks(false);
+				// Above the restored page, a lazy image may never enter the
+				// clipped viewport. Load the embedded blobs for measured books
+				// so every page has the same geometry on reopen.
+				for (const img of book.querySelectorAll("img")) img.loading = "eager";
+				this.paper = new PageRenderer(book, this.notes);
+			}
+			this.measuring = true;
+			this.paper.layoutFor(colW, count => {
+				this.measuring = false;
+				if (!count) {
+					// A very small viewport or an indivisible block. Keep all
+					// content accessible via the original columns and endnotes.
+					this.paper?.destroy();
+					this.paper = undefined;
+					this.notes?.setLinks(true);
+					this.recomputePagination(true);
+					return;
+				}
+				if (this.getScrollBlocks()[this.pageAnchor]?.closest(".fb2-notes")) {
+					this.pageAnchor = this.bodyIndexes[this.bodyIndexes.length - 1] ?? 0;
+					this.anchorSubPage = 0;
+				}
+				this.finishPagination(count);
+			});
+			return;
+		}
 		book.setCssStyles({
 			width: `${colW}px`,
 			columnWidth: `${colW}px`,
@@ -732,8 +811,17 @@ class Fb2View extends FileView {
 		const byScroll = Math.round(book.scrollWidth / w);
 		const last = this.lastBlock;
 		const byBlock = last ? this.pageOfElement(last) + 1 : 1;
-		this.pageCount = Math.max(1, byScroll, byBlock);
+		this.finishPagination(Math.max(1, byScroll, byBlock));
+	}
+
+	private finishPagination(count: number) {
+		this.pageCount = count;
 		this.goToPage(this.pageOfAnchor(), false);
+		if (this.pendingTarget) {
+			const el = this.pendingTarget;
+			this.pendingTarget = undefined;
+			this.revealElement(el);
+		}
 	}
 
 	// The page the anchor is on in the current layout: the page its block
@@ -754,6 +842,7 @@ class Fb2View extends FileView {
 	// The page an element ends on. A block that continues onto later pages is
 	// split into one fragment per column, and getClientRects lists them all.
 	private lastPageOfElement(el: HTMLElement): number {
+		if (this.paper) return this.paper.pageOf(el, true);
 		const w = this.pageWidth();
 		if (!this.bookEl || w <= 0) return 0;
 		const bookLeft = this.bookEl.getBoundingClientRect().left;
@@ -773,6 +862,11 @@ class Fb2View extends FileView {
 		const book = this.bookEl;
 		if (!book || !this.hasArea()) return;
 		this.pageIndex = Math.max(0, Math.min(page, this.pageCount - 1));
+		if (this.paper) {
+			this.paper.show(this.pageIndex);
+			this.updateCounter();
+			return;
+		}
 		book.setCssStyles({
 			transition: animate ? "transform 0.18s ease" : "none",
 			transform: `translateX(${-this.pageIndex * this.pageWidth()}px)`,
@@ -783,6 +877,7 @@ class Fb2View extends FileView {
 	// A deliberate move to a page — a page turn, a link — which is where the
 	// reading position changes: the anchor is read off the new page and saved.
 	private turnToPage(page: number, animate: boolean) {
+		if (!this.positionRestored || this.measuring || this.resizing || !this.hasArea()) return;
 		this.goToPage(page, animate);
 		this.recordAnchor();
 		this.saveReadingPosition();
@@ -858,10 +953,10 @@ class Fb2View extends FileView {
 	// settleResize), or in a viewport with no area.
 	private recordAnchor() {
 		if (!this.positionRestored || this.resizing || !this.hasArea()) return;
-		const blocks = this.getScrollBlocks();
+		const blocks = this.paper ? this.bodyBlocks : this.getScrollBlocks();
 		const first = blocks.length ? this.firstBlockOnPage(blocks, this.pageIndex) : -1;
 		if (first >= 0) {
-			this.pageAnchor = first;
+			this.pageAnchor = this.paper ? this.bodyIndexes[first] : first;
 			this.anchorSubPage = 0;
 			return;
 		}
@@ -871,7 +966,7 @@ class Fb2View extends FileView {
 			this.anchorSubPage = this.pageIndex;
 			return;
 		}
-		this.pageAnchor = at;
+		this.pageAnchor = this.paper ? this.bodyIndexes[at] : at;
 		this.anchorSubPage = Math.max(0, this.pageIndex - this.pageOfElement(blocks[at]));
 	}
 
@@ -879,7 +974,7 @@ class Fb2View extends FileView {
 		if (!file) return;
 		// No anchor means nothing has started on this page or before it, so the
 		// reader is on the cover pages at the very front: record the beginning.
-		if (this.pageAnchor < 0) this.plugin.setPosition(file.path, 0);
+		if (this.pageAnchor < 0 && !this.paper) this.plugin.setPosition(file.path, 0);
 		else this.plugin.setPosition(file.path, this.pageAnchor, this.anchorSubPage);
 	}
 
@@ -889,7 +984,14 @@ class Fb2View extends FileView {
 
 	// Reveal an element (TOC entry or cross-reference target) in either mode.
 	revealElement(el: HTMLElement) {
+		if (this.isPaged() && (!this.positionRestored || this.measuring || this.resizing || !this.hasArea())) {
+			this.pendingTarget = el;
+			return;
+		}
+		this.notes?.clear();
 		if (!this.isPaged()) {
+			this.pendingScroll = undefined;
+			this.positionRestored = true;
 			el.scrollIntoView({ behavior: "smooth", block: "start" });
 			return;
 		}
@@ -902,33 +1004,41 @@ class Fb2View extends FileView {
 		if (!this.bookEl) return;
 		// A book still rendering is laid out for the current settings once it is
 		// rendered (see pumpRenderQueue); only the mode class is needed now.
-		if (!this.positionRestored) {
+		if (!this.positionRestored && this.pendingScroll === undefined) {
 			this.applyModeClass();
 			return;
 		}
 		const wasPaged = this.contentEl.hasClass("fb2-paged");
-		const anchor = wasPaged ? this.pageAnchor : this.firstVisibleScrollIndex();
+		this.notes?.back(this.contentEl);
+		const anchor = wasPaged ? this.pageAnchor : this.pendingScroll ??
+			(this.hasArea() ? this.firstVisibleScrollIndex() :
+				this.plugin.getPosition(this.file?.path ?? "")?.index ?? 0);
+		this.contentEl.win.cancelAnimationFrame(this.settingsFrame);
+		this.paper?.invalidate();
 		this.applyModeClass();
-		this.contentEl.win.requestAnimationFrame(() => {
-			if (this.isPaged()) {
-				// Coming from scroll mode the anchor is the first block in view,
-				// at its start; staying in paged mode it is left as it is.
-				if (!wasPaged) {
-					this.pageAnchor = this.resolveAnchor(anchor);
-					this.anchorSubPage = 0;
-				}
-				this.recomputePagination();
-			} else {
-				const blocks = this.getScrollBlocks();
-				const el = blocks[Math.min(Math.max(0, anchor), blocks.length - 1)];
-				el?.scrollIntoView({ block: "start" });
-			}
-		});
+		if (!this.isPaged()) {
+			this.restoreScrollPosition(anchor);
+			return;
+		}
+		this.pendingScroll = undefined;
+		this.positionRestored = true;
+		if (!wasPaged) {
+			this.contentEl.scrollTop = 0;
+			this.pageAnchor = this.resolveAnchor(anchor);
+			this.anchorSubPage = 0;
+		}
+		this.settingsFrame = this.contentEl.win.requestAnimationFrame(() => this.recomputePagination());
 	}
 
 	// --- Paged mode: input ---
 
 	private onKeyDown(e: KeyboardEvent) {
+		if (e.key === "Escape" && this.notes?.visiting) {
+			e.preventDefault();
+			e.stopPropagation();
+			this.notes.back(this.contentEl);
+			return;
+		}
 		if (!this.isPaged()) return;
 		if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
 			e.preventDefault();
@@ -944,7 +1054,7 @@ class Fb2View extends FileView {
 		// Don't turn while selecting text or when a link was clicked.
 		const sel = this.contentEl.win.getSelection();
 		if (sel && !sel.isCollapsed) return;
-		if ((e.target as HTMLElement).closest("a")) return;
+		if ((e.target as HTMLElement).closest("a[href], button")) return;
 		this.contentEl.focus({ preventScroll: true }); // enable keyboard paging
 		const rect = this.contentEl.getBoundingClientRect();
 		if (e.clientX - rect.left < rect.width / 2) this.prevPage();
@@ -1003,12 +1113,21 @@ class Fb2View extends FileView {
 			this.renderQueue.push(...this.childJobs(body, bodyEl, 1, !isNotes));
 		}
 
-		// A single click handler for the whole book serves internal
-		// cross-references: find the element with the matching data-fb2-id and
-		// smooth-scroll to it. Footnote references and their back links are not
-		// rendered as links (they navigated poorly), so they never reach here.
 		root.addEventListener("click", (evt) => {
 			const clicked = evt.target as HTMLElement;
+			const marker = clicked.closest<HTMLElement>("a[data-note][href]");
+			if (marker && this.notes) {
+				evt.preventDefault();
+				if (this.isPaged()) {
+					const section = this.notes.sources.get(marker.dataset.note!);
+					if (section) this.revealElement(section);
+				} else {
+					this.savePositionDebounced.cancel();
+					this.saveReadingPosition();
+					this.notes.open(marker, this.contentEl);
+				}
+				return;
+			}
 			const link = clicked.closest("a[data-fb2-target]");
 			if (!link) return;
 			evt.preventDefault();
@@ -1016,8 +1135,8 @@ class Fb2View extends FileView {
 			const dest = root.querySelector(
 				`[data-fb2-id="${CSS.escape(target ?? "")}"]`
 			);
-			if (!(dest instanceof HTMLElement)) return;
-			this.revealElement(dest);
+			if (!dest || (dest.closest(".fb2-notes") && this.paper)) return;
+			this.revealElement(dest as HTMLElement);
 		});
 
 		this.pumpRenderQueue(pass);
@@ -1058,11 +1177,21 @@ class Fb2View extends FileView {
 			this.renderBlock(job.el, job.parent, job.depth);
 		}
 		this.collectToc = false;
+		if (!this.bookEl) return;
+		this.notes = new Footnotes(this.bookEl);
+		this.notes.setLinks(!this.isPaged());
 		const blocks = this.getScrollBlocks();
+		this.blocks = blocks;
+		this.bodyIndexes = [];
+		this.bodyBlocks = blocks.filter((el, index) => {
+			if (el.closest(".fb2-notes")) return false;
+			this.bodyIndexes.push(index);
+			return true;
+		});
 		this.lastBlock = blocks[blocks.length - 1] ?? null;
 		this.plugin.updateToc(this);
 		if (!this.isPaged()) {
-			if (this.file) this.restoreScrollPosition(this.file.path);
+			if (this.file) this.restoreScrollPosition(this.plugin.getPosition(this.file.path)?.index ?? 0);
 			return;
 		}
 		// The saved block becomes the anchor, and the first layout is made for
@@ -1074,6 +1203,10 @@ class Fb2View extends FileView {
 		// The pages into the block only mean anything for the block they were
 		// recorded for.
 		this.anchorSubPage = pos && this.pageAnchor === pos.index ? pos.sub ?? 0 : 0;
+		if ((!pos || pos.index < 0) && this.notes.labels.size) {
+			this.pageAnchor = -1;
+			this.anchorSubPage = pos?.sub ?? 0;
+		}
 		this.positionRestored = true;
 		this.recomputePagination();
 	}
@@ -1254,12 +1387,6 @@ class Fb2View extends FileView {
 				break;
 			case "a": {
 				const href = getHref(el) ?? "";
-				// A footnote (type="note") renders as a plain superscript
-				// number with no link: the in-text reference and its back link
-				// navigated poorly, so footnotes are not clickable; their text
-				// is in the notes body at the end of the book. Only the number
-				// is kept (any label like "note" is dropped), and it hugs the
-				// preceding word with no separating space.
 				if (el.getAttribute("type") === "note") {
 					const raw = (el.textContent ?? "").trim();
 					const marker = raw.match(/\d+/)?.[0] ?? raw;
@@ -1269,7 +1396,10 @@ class Fb2View extends FileView {
 					if (prev && prev.nodeType === Node.TEXT_NODE) {
 						prev.textContent = (prev.textContent ?? "").replace(/\s+$/, "");
 					}
-					parent.createEl("sup", { text: marker, cls: "fb2-note-ref" });
+					const sup = parent.createEl("sup", { cls: "fb2-note-ref" });
+					if (href.startsWith("#") && href.length > 1) {
+						sup.createEl("a", { text: marker, attr: { "data-note": href.slice(1) } });
+					} else sup.textContent = marker;
 					break;
 				}
 				const anchor = parent.createEl("a", { cls: "fb2-link" });
@@ -1305,6 +1435,14 @@ class Fb2View extends FileView {
 		const img = parent.createEl("img", { cls });
 		img.loading = "lazy";
 		img.decoding = "async";
+		const pass = this.loadPass;
+		const loaded = () => {
+			if (pass !== this.loadPass || !img.isConnected) return;
+			img.addClass("fb2-image-ready");
+			this.geometryChanged();
+		};
+		img.addEventListener("load", loaded, { once: true });
+		img.addEventListener("error", loaded, { once: true });
 		img.src = src;
 		const alt = el.getAttribute("alt");
 		if (alt) img.alt = alt;
@@ -1378,11 +1516,11 @@ class Fb2TocView extends ItemView {
 			// Indentation grows with depth to show chapter nesting.
 			row.setCssStyles({ paddingLeft: `${(item.depth - 1) * 14 + 6}px` });
 			// Reveal the book tab and scroll to the chapter.
-			const open = () => {
+			const open = async () => {
 				const src = this.source;
 				if (!src) return;
-				void this.app.workspace.revealLeaf(src.leaf);
-				src.revealElement(item.el);
+				await this.app.workspace.revealLeaf(src.leaf);
+				if (src === this.source && item.el.isConnected) src.revealElement(item.el);
 			};
 			row.addEventListener("click", open);
 			row.addEventListener("keydown", (e) => {
@@ -1414,9 +1552,12 @@ export default class Fb2ReaderPlugin extends Plugin {
 		// Load persisted data (data.json). Object.assign layers the stored
 		// settings over the defaults, so fields added in a plugin update
 		// still get values.
-		const stored = ((await this.loadData()) ?? {}) as LegacyFb2Data;
+		const previous = await this.loadData();
+		const stored = (previous ?? {}) as LegacyFb2Data;
+		// Older installations with no explicit preference used continuous scroll.
+		const defaults = previous == null ? DEFAULT_SETTINGS : { ...DEFAULT_SETTINGS, readingMode: "scroll" as const };
 		this.data = {
-			settings: Object.assign({}, DEFAULT_SETTINGS, stored.settings),
+			settings: Object.assign({}, defaults, stored.settings),
 			tocPanelCreated: stored.tocPanelCreated === true,
 		};
 		this.loadPositions(stored);
@@ -1537,8 +1678,10 @@ export default class Fb2ReaderPlugin extends Plugin {
 
 	// Apply and (deferred) save — called from the settings tab.
 	saveSettings() {
-		this.applySettings();
+		// Readers capture their current block synchronously and measure the
+		// replacement layout on the next frame, after the new CSS is applied.
 		this.refreshReaders();
+		this.applySettings();
 		this.saveDataDebounced();
 	}
 

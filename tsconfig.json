@@ -9,7 +9,7 @@
 		"strictNullChecks": true,
 		"importHelpers": true,
 		"isolatedModules": true,
-		"lib": ["DOM", "ES2021"]
+		"lib": ["DOM", "DOM.Iterable", "ES2021"]
 	},
 	"include": ["src/**/*.ts"]
 }

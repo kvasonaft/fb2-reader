@@ -312,3 +312,117 @@ body.fb2-theme-solarized-dark .fb2-reader a {
 	text-align: center;
 	margin-top: 3em;
 }
+
+/* A continuous book seen through a single page-sized window. */
+.fb2-paper {
+	position: relative;
+	height: 100%;
+	margin: 0 auto;
+	overflow: clip;
+}
+
+.fb2-reader.fb2-paged .fb2-paper .fb2-book {
+	display: flow-root;
+	height: auto;
+	will-change: auto;
+	overflow-wrap: anywhere;
+}
+
+.fb2-paper .fb2-notes {
+	display: none;
+}
+
+.fb2-paper .fb2-book .fb2-image-block,
+.fb2-paper .fb2-book .fb2-cover {
+	max-height: calc(var(--fb2-paper-height) - 6px);
+}
+
+.fb2-sheet {
+	position: relative;
+}
+
+.fb2-clip {
+	display: flow-root;
+	overflow: clip;
+}
+
+.fb2-stage {
+	position: absolute;
+	top: 0;
+	left: 0;
+	visibility: hidden;
+	pointer-events: none;
+}
+
+.fb2-note-bank,
+.fb2-footer {
+	font-family: var(--fb2-font-family, inherit);
+	font-size: calc(var(--fb2-font-size, 16px) - 1px);
+	line-height: var(--fb2-line-height, 1.5);
+	color: var(--text-muted);
+	overflow-wrap: anywhere;
+}
+
+.fb2-note-bank,
+.fb2-note-part {
+	box-sizing: border-box;
+	padding-left: 2.6em;
+}
+
+.fb2-footer {
+	position: absolute;
+	bottom: 0;
+	width: 100%;
+	padding-top: 8px;
+	border-top: 1px solid var(--text-muted);
+}
+
+.fb2-note-part {
+	position: relative;
+}
+
+.fb2-note-part + .fb2-note-part {
+	margin-top: 6px;
+}
+
+.fb2-note-number {
+	position: absolute;
+	top: 0;
+	left: 0;
+	font-size: 0.8em;
+	line-height: 1.2;
+}
+
+.fb2-note-text {
+	display: flow-root;
+}
+
+.fb2-note-text .fb2-p {
+	margin: 0;
+	text-align: left;
+}
+
+.fb2-note-text .fb2-p::before {
+	display: none;
+}
+
+.fb2-reader .fb2-note-ref a:not([href]) {
+	color: inherit;
+	text-decoration: none;
+	cursor: inherit;
+}
+
+.fb2-return {
+	margin: 0.5em 0 1em;
+}
+
+/* Keep a superscript clear of the preceding line even at single spacing. */
+.fb2-paper sup {
+	line-height: max(1.6, var(--fb2-line-height, 1.5));
+}
+
+/* Give lazy images a measurable place in the flow before decoding. */
+.fb2-paper .fb2-book img:not(.fb2-image-ready) {
+	min-width: 1em;
+	min-height: 1em;
+}

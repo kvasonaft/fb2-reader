@@ -5,6 +5,24 @@ All notable changes to the FB2 Reader plugin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-30
+
+### Added
+
+- Paged books with linked notes now reserve space for them as each page is
+  composed. Long notes continue on subsequent pages. A page without notes
+  uses the full text area.
+- In continuous scroll, select a note number to jump to its endnote. The
+  return button or Escape takes you back to the specific marker you used.
+  Reading an endnote preserves the main reading position.
+
+### Changed
+
+- New installations default to paged reading. Existing preferences are retained.
+- Books without resolved notes continue to use CSS columns. When a viewport
+  cannot fit a line and the start of its notes, the reader keeps the notes
+  accessible at the end of the book.
+
 ## [0.3.4] - 2026-09-06
 
 ### Removed
