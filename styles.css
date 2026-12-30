@@ -1,4 +1,5 @@
 .fb2-reader {
+	position: relative;
 	overflow-y: auto;
 	/* Obsidian sets user-select: none on its UI chrome; custom views inherit
 	   it, which blocks selecting and copying book text. Re-enable it here. */
@@ -276,6 +277,73 @@ body.fb2-theme-solarized-dark .fb2-reader a {
 
 .fb2-toc {
 	padding: 0.5em;
+	font-size: calc(var(--font-ui-medium, 1em) * 1.1);
+	overflow-wrap: anywhere;
+	overflow-y: auto;
+}
+
+.fb2-search {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 0.4em;
+	padding: 0.4em 0 0.6em;
+	margin-bottom: 0.5em;
+	background: var(--background-secondary);
+	border-bottom: 1px solid var(--background-modifier-border);
+	max-height: 70%;
+	overflow-y: auto;
+}
+
+.fb2-search-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4em;
+}
+
+.fb2-search [hidden] {
+	display: none;
+}
+
+.fb2-search input,
+.fb2-search button {
+	font-size: inherit;
+	width: 100%;
+	min-width: 0;
+}
+
+.fb2-search button {
+	flex: 1 1 5em;
+	white-space: normal;
+	height: auto;
+	padding: 0.35em;
+}
+
+.fb2-search-status {
+	color: var(--text-muted);
+}
+
+.fb2-book ::highlight(fb2-found),
+.fb2-book ::highlight(fb2-current) {
+	color: var(--fb2-search-paper);
+	background-color: var(--fb2-search-ink);
+}
+
+.fb2-book ::highlight(fb2-current) {
+	text-decoration: underline;
+}
+
+.fb2-search-overlay {
+	position: absolute;
+	pointer-events: none;
+	overflow: hidden;
+}
+
+.fb2-search-overlay > div {
+	position: absolute;
+	white-space: pre;
 }
 
 .fb2-toc-book {
@@ -288,7 +356,7 @@ body.fb2-theme-solarized-dark .fb2-reader a {
 	cursor: pointer;
 	padding: 3px 6px;
 	border-radius: 4px;
-	font-size: 0.9em;
+	font-size: inherit;
 	color: var(--text-normal);
 }
 

@@ -196,7 +196,7 @@ export class PageRenderer {
 		step();
 	}
 
-	pageOf(el: HTMLElement, last = false) {
+	pageOf(el: HTMLElement | Range, last = false) {
 		if (!this.layout) return 0;
 		const { pages, bodyPages } = this.layout;
 		const rect = el.getBoundingClientRect();

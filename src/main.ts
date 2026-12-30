@@ -13,6 +13,8 @@
  *   8. Fb2SettingTab — the plugin settings tab.
  */
 
+import { BookSearch, normalizeQuery } from "./search";
+import { character, SearchHighlights } from "./search-highlight";
 import { Footnotes } from "./footnotes";
 import { PageRenderer } from "./page-renderer";
 import {
@@ -64,6 +66,8 @@ interface ReadingPosition {
 	// the middle of one long block (a multi-page paragraph). Absent or 0: the
 	// page the block starts on.
 	sub?: number;
+	// Scroll mode: fraction of a long block above the viewport.
+	fraction?: number;
 	ts: number; // when it was saved (used to evict the oldest entries)
 }
 
@@ -344,9 +348,15 @@ class Fb2View extends FileView {
 	private bodyIndexes: number[] = [];
 	private pendingTarget?: HTMLElement;
 	private pendingScroll?: number;
+	private pendingFraction = 0;
 	private settingsFrame = 0;
 	private geometryChanged = () => {
-		if (!this.bookEl || !this.positionRestored || !this.isPaged()) return;
+		if (!this.bookEl || !this.positionRestored) return;
+		if (!this.isPaged()) {
+			this.showMatch();
+			this.paintMatches();
+			return;
+		}
 		this.paper?.invalidate();
 		this.resizing = true;
 		this.settleResizeDebounced();
@@ -400,9 +410,14 @@ class Fb2View extends FileView {
 	// automatically when the view closes.
 	onload(): void {
 		super.onload();
-		this.registerDomEvent(this.contentEl, "scroll", () =>
-			this.savePositionDebounced()
-		);
+		this.registerDomEvent(this.contentEl, "scroll", () => {
+			this.savePositionDebounced();
+			if (!this.isPaged()) {
+				if (this.pendingScroll === undefined && this.matchScroll !== this.contentEl.scrollTop) this.followMatch = false;
+				this.paintMatches();
+			}
+		});
+		this.registerDomEvent(this.contentEl, "transitionend", () => this.paintMatches());
 		// The content element is made focusable (tabindex -1) so it can receive
 		// key events once the reader is clicked.
 		this.contentEl.tabIndex = -1;
@@ -421,6 +436,8 @@ class Fb2View extends FileView {
 			// the book, which then settled on top of the restored position.
 			if (!this.isPaged()) {
 				this.finishScrollRestore();
+				this.showMatch();
+				this.paintMatches();
 				return;
 			}
 			if (!this.bookEl || !this.positionRestored) return;
@@ -447,6 +464,7 @@ class Fb2View extends FileView {
 	}
 
 	private releaseLayout() {
+		this.clearSearch();
 		this.contentEl.win.cancelAnimationFrame(this.settingsFrame);
 		this.savePositionDebounced.cancel();
 		this.paper?.destroy();
@@ -601,10 +619,14 @@ class Fb2View extends FileView {
 	// whose bottom edge is below the top of the viewport.
 	private firstVisibleScrollIndex(): number {
 		const top = this.contentEl.getBoundingClientRect().top;
-		const index = this.getScrollBlocks().findIndex(
-			(b) => b.getBoundingClientRect().bottom > top
-		);
-		return index >= 0 ? index : 0;
+		const blocks = this.getScrollBlocks();
+		let lo = 0, hi = blocks.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (blocks[mid].getBoundingClientRect().bottom > top) hi = mid;
+			else lo = mid + 1;
+		}
+		return lo < blocks.length ? lo : 0;
 	}
 
 	// Save the position as a block index. Both modes store it the same way, so
@@ -620,7 +642,12 @@ class Fb2View extends FileView {
 		// A reader with no area (a tab in the background) has nothing in view,
 		// and measuring it would answer with the front of the book.
 		if (!this.hasArea()) return;
-		this.plugin.setPosition(file.path, this.firstVisibleScrollIndex());
+		const index = this.firstVisibleScrollIndex();
+		const rect = this.getScrollBlocks()[index]?.getBoundingClientRect();
+		const offset = rect ? this.contentEl.getBoundingClientRect().top - rect.top : 0;
+		const fraction = rect && offset > 0 && rect.height > this.contentEl.clientHeight
+			? offset / rect.height : undefined;
+		this.plugin.setPosition(file.path, index, 0, fraction);
 	}
 
 	// Whether the reader has any area to lay a book out in. A tab in the
@@ -633,7 +660,8 @@ class Fb2View extends FileView {
 	// Restore the position in scroll mode: scroll to the saved block. Paged
 	// mode has no separate restore step — the saved block becomes the anchor
 	// the very first layout is made for; see pumpRenderQueue.
-	private restoreScrollPosition(index: number) {
+	private restoreScrollPosition(index: number, fraction = 0) {
+		this.pendingFraction = fraction;
 		this.pendingScroll = index;
 		this.contentEl.win.cancelAnimationFrame(this.settingsFrame);
 		this.settingsFrame = this.contentEl.win.requestAnimationFrame(() => this.finishScrollRestore());
@@ -643,9 +671,16 @@ class Fb2View extends FileView {
 		if (this.pendingScroll === undefined || !this.hasArea() || this.isPaged()) return;
 		const index = this.pendingScroll;
 		this.pendingScroll = undefined;
-		if (index <= 0) this.contentEl.scrollTop = 0;
-		else this.getScrollBlocks()[this.resolveAnchor(index)]?.scrollIntoView({ block: "start" });
+		const block = this.getScrollBlocks()[this.resolveAnchor(index)];
+		if (index <= 0 && !this.pendingFraction) this.contentEl.scrollTop = 0;
+		else if (block) {
+			const rect = block.getBoundingClientRect();
+			this.contentEl.scrollTop += rect.top - this.contentEl.getBoundingClientRect().top +
+				rect.height * this.pendingFraction;
+		}
 		this.positionRestored = true;
+		this.showMatch();
+		this.paintMatches();
 	}
 
 	// Clamps a block index — a saved position, or the first block in view when
@@ -682,7 +717,7 @@ class Fb2View extends FileView {
 	// marker sits at an arbitrary offset inside the column, which rounding
 	// would push onto the next page. The 1px bias absorbs sub-pixel drift on
 	// blocks that sit a hair to the left of their column.
-	private pageOfElement(el: HTMLElement): number {
+	private pageOfElement(el: HTMLElement | Range): number {
 		if (this.paper) return this.paper.pageOf(el);
 		const w = this.pageWidth();
 		if (!this.bookEl || w <= 0) return 0;
@@ -828,6 +863,7 @@ class Fb2View extends FileView {
 	private finishPagination(count: number) {
 		this.pageCount = count;
 		this.goToPage(this.pageOfAnchor(), false);
+		this.showMatch();
 		if (this.pendingTarget) {
 			const el = this.pendingTarget;
 			this.pendingTarget = undefined;
@@ -873,6 +909,7 @@ class Fb2View extends FileView {
 		const book = this.bookEl;
 		if (!book || !this.hasArea()) return;
 		this.pageIndex = Math.max(0, Math.min(page, this.pageCount - 1));
+		this.paintMatches();
 		if (this.paper) {
 			this.paper.show(this.pageIndex);
 			this.updateCounter();
@@ -889,6 +926,7 @@ class Fb2View extends FileView {
 	// reading position changes: the anchor is read off the new page and saved.
 	private turnToPage(page: number, animate: boolean) {
 		if (!this.positionRestored || this.measuring || this.resizing || !this.hasArea()) return;
+		this.followMatch = false;
 		this.goToPage(page, animate);
 		this.recordAnchor();
 		this.saveReadingPosition();
@@ -993,8 +1031,90 @@ class Fb2View extends FileView {
 		this.counterEl?.setText(`${this.pageIndex + 1} / ${this.pageCount}`);
 	}
 
+	// Search state belongs to the reader, even when its sidebar is closed.
+	searchDraft = "";
+	search?: BookSearch;
+	private highlights?: SearchHighlights;
+	private searchOrigin?: { index: number; sub: number; scroll?: number };
+	private followMatch = false;
+	private matchScroll?: number;
+
+	get canReturn() { return !!this.searchOrigin; }
+
+	startSearch() {
+		const query = normalizeQuery(this.searchDraft);
+		if (!this.bookEl || this.tocLoading || !query) return;
+		this.stopSearch();
+		this.highlights = new SearchHighlights(this.bookEl, this.contentEl);
+		this.search = new BookSearch(this.bookEl, query, jump => {
+			if (jump) {
+				this.followMatch = true;
+				this.pendingTarget = undefined;
+				this.showMatch();
+			}
+			this.paintMatches();
+			this.plugin.refreshSearchFor(this);
+		});
+		void this.search.move(1);
+	}
+
+	private stopSearch() {
+		this.followMatch = false;
+		this.matchScroll = undefined;
+		this.search?.cancel();
+		this.search = undefined;
+		this.highlights?.clear();
+		this.highlights = undefined;
+	}
+
+	clearSearch(back = false) {
+		const origin = this.searchOrigin;
+		this.stopSearch();
+		this.searchDraft = "";
+		this.searchOrigin = undefined;
+		this.plugin.refreshSearchFor(this);
+		if (!back || !origin) return;
+		this.notes?.back(this.contentEl);
+		if (this.isPaged()) {
+			this.pageAnchor = origin.index;
+			this.anchorSubPage = origin.sub;
+			this.goToPage(this.pageOfAnchor(), false);
+			this.savePagedPosition();
+		} else {
+			if (origin.scroll !== undefined || origin.index < 0) this.contentEl.scrollTop = origin.scroll ?? 0;
+			else this.getScrollBlocks()[origin.index]?.scrollIntoView({ block: "start" });
+			this.saveReadingPosition();
+		}
+	}
+
+	paintMatches() {
+		if (this.search?.current) this.highlights?.update(this.search, this.isPaged() && !this.paper);
+	}
+
+	private showMatch() {
+		const hit = this.search?.current;
+		if (!this.followMatch || !hit || !this.hasArea() || !this.positionRestored ||
+			this.measuring || this.resizing || this.pendingScroll !== undefined) return;
+		const host = this.contentEl;
+		this.notes?.back(host);
+		this.searchOrigin ??= this.isPaged()
+			? { index: this.pageAnchor, sub: this.anchorSubPage }
+			: { index: this.firstVisibleScrollIndex(), sub: 0, scroll: host.scrollTop };
+		const first = character(hit.start);
+		if (this.isPaged()) {
+			this.goToPage(this.pageOfElement(first), false);
+			this.recordAnchor();
+		} else {
+			const rect = first.getBoundingClientRect();
+			host.scrollTop += rect.top - host.getBoundingClientRect().top - (host.clientHeight - rect.height) / 2;
+			this.matchScroll = host.scrollTop;
+		}
+		this.saveReadingPosition();
+	}
+
 	// Reveal an element (TOC entry or cross-reference target) in either mode.
 	revealElement(el: HTMLElement) {
+		this.followMatch = false;
 		if (this.isPaged() && (!this.positionRestored || this.measuring || this.resizing || !this.hasArea())) {
 			this.pendingTarget = el;
 			return;
@@ -1203,7 +1323,8 @@ class Fb2View extends FileView {
 		this.tocLoading = false;
 		this.plugin.refreshTocFor(this);
 		if (!this.isPaged()) {
-			if (this.file) this.restoreScrollPosition(this.plugin.getPosition(this.file.path)?.index ?? 0);
+			const saved = this.file ? this.plugin.getPosition(this.file.path) : undefined;
+			this.restoreScrollPosition(saved?.index ?? 0, saved?.fraction);
 			return;
 		}
 		// The saved block becomes the anchor, and the first layout is made for
@@ -1501,7 +1622,54 @@ class Fb2TocView extends ItemView {
 		this.render();
 	}
 
+	private updateSearch?: () => void;
+
+	refreshSearch(view: Fb2View) {
+		if (view === this.source) this.updateSearch?.();
+	}
+
+	private renderSearch(view: Fb2View) {
+		const bar = this.contentEl.createDiv({ cls: "fb2-search" });
+		const input = bar.createEl("input", {
+			type: "text", placeholder: "Search in book", attr: { "aria-label": "Search in book" },
+		});
+		const actions = bar.createDiv({ cls: "fb2-search-actions" });
+		const submit = actions.createEl("button", { text: "Search" });
+		const clear = actions.createEl("button", { text: "Clear" });
+		const status = bar.createDiv({ cls: "fb2-search-status", attr: { role: "status" } });
+		const nav = bar.createDiv({ cls: "fb2-search-actions" });
+		const prev = nav.createEl("button", { text: "Previous" });
+		const next = nav.createEl("button", { text: "Next" });
+		const back = bar.createEl("button", { text: "Return to reading" });
+		const update = this.updateSearch = () => {
+			if (input.value !== view.searchDraft) input.value = view.searchDraft;
+			const search = view.search;
+			submit.disabled = !normalizeQuery(input.value);
+			clear.disabled = !input.value && !search;
+			status.hidden = !search;
+			nav.hidden = !search?.total;
+			back.hidden = !view.canReturn;
+			prev.disabled = !search || search.busy || search.number <= 1;
+			next.disabled = !search || search.busy || (search.done && search.number === search.total);
+			status.textContent = !search ? "" : search.busy ? "Searching..." : !search.total ? "No matches found" :
+				`${search.number} of ${search.total}${search.done ? "" : " found"}`;
+		};
+		input.oninput = () => { view.searchDraft = input.value; update(); };
+		const reveal = (fn: () => void) => {
+			this.app.workspace.revealLeaf(view.leaf).then(() => {
+				if (view === this.source && bar.isConnected) fn();
+			}).catch((error: unknown) => console.error("Could not reveal the book", error));
+		};
+		submit.onclick = () => reveal(() => view.startSearch());
+		clear.onclick = () => view.clearSearch();
+		prev.onclick = () => reveal(() => void view.search?.move(-1));
+		next.onclick = () => reveal(() => void view.search?.move(1));
+		back.onclick = () => reveal(() => view.clearSearch(true));
+		update();
+	}
+
 	private render() {
+		this.updateSearch = undefined;
 		const el = this.contentEl;
 		el.empty();
 		el.addClass("fb2-toc");
@@ -1512,6 +1680,7 @@ class Fb2TocView extends ItemView {
 		}
 
 		el.createDiv({ cls: "fb2-toc-book", text: this.source.getDisplayText() });
+		if (!this.source.tocLoading) this.renderSearch(this.source);
 		if (this.source.tocLoading || !this.source.tocItems.length) {
 			el.createEl("p", {
 				cls: "fb2-toc-empty",
@@ -1529,7 +1698,7 @@ class Fb2TocView extends ItemView {
 				attr: { role: "button", tabindex: "0" },
 			});
 			// Indentation grows with depth to show chapter nesting.
-			row.setCssStyles({ paddingLeft: `${(item.depth - 1) * 14 + 6}px` });
+			row.setCssStyles({ paddingLeft: `min(45%, ${(item.depth - 1) * 14 + 6}px)` });
 			// Reveal the book tab and scroll to the chapter.
 			const open = () => {
 				const src = this.source;
@@ -1627,6 +1796,10 @@ export default class Fb2ReaderPlugin extends Plugin {
 		this.registerEvent(
 			this.app.workspace.on("layout-change", () => this.applySettings())
 		);
+
+		this.registerEvent(this.app.workspace.on("css-change", () => {
+			for (const reader of this.tocReaders) reader.paintMatches();
+		}));
 
 		// Positions are keyed by file path, so a renamed or moved book has to take
 		// its entry along or it reopens at page one.
@@ -1727,11 +1900,11 @@ export default class Fb2ReaderPlugin extends Plugin {
 	// not wait: on a phone or tablet the app can be suspended and dropped at
 	// any moment, and a deferred write was a reading session's last position
 	// simply never landing.
-	setPosition(path: string, index: number, sub = 0) {
+	setPosition(path: string, index: number, sub = 0, fraction?: number) {
 		const prev = this.positions[path];
-		this.positions[path] = { index, sub, ts: Date.now() };
+		this.positions[path] = { index, sub, fraction, ts: Date.now() };
 		// Same place; only the time moved.
-		if (prev?.index === index && (prev.sub ?? 0) === sub) return;
+		if (prev?.index === index && (prev.sub ?? 0) === sub && prev.fraction === fraction) return;
 		this.prunePositions();
 		this.savePositions();
 	}
@@ -1814,6 +1987,13 @@ export default class Fb2ReaderPlugin extends Plugin {
 		this.tocReaders.splice(index, 1);
 		this.tocReaders.unshift(reader);
 		this.refreshTocFor(reader);
+	}
+
+	refreshSearchFor(view: Fb2View) {
+		if (view !== this.tocSource) return;
+		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_TOC)) {
+			if (leaf.view instanceof Fb2TocView) leaf.view.refreshSearch(view);
+		}
 	}
 
 	refreshTocFor(view: Fb2View | null) {

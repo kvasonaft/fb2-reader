@@ -5,6 +5,26 @@ All notable changes to the FB2 Reader plugin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-30
+
+### Added
+
+- Search the current book from the table of contents panel. Select **Search**
+  to find a word or phrase regardless of case. Punctuation and whitespace
+  act as word separators. Footnote numbers and note text are excluded.
+- Matches use the book's text and background colours in reverse. An underline
+  identifies the current match. **Previous** and **Next** move between matches.
+  The count grows as the reader searches further into the book.
+- **Return to reading** takes you back to where you started searching.
+  **Clear** removes the highlights and keeps your current place.
+
+### Changed
+
+- The table of contents uses 110% of the Obsidian interface font size.
+  Long chapter titles wrap and search controls stay accessible while scrolling.
+- Scroll mode remembers how far you read into a paragraph taller than the
+  viewport, including when you reopen the book after a search.
+
 ## [0.4.2] - 2026-12-30
 
 ### Fixed

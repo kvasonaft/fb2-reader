@@ -14,6 +14,9 @@ class View {
 			addClass() {},
 			createEl(tag, options) { return this.createDiv(options); },
 			createDiv(options) {
+				if (options.cls === "fb2-search") {
+					return { createDiv() { return this; }, createEl() { return {}; } };
+				}
 				const row = { ...options, setCssStyles() {}, addEventListener(key, fn) { this[key] = fn; } };
 				rows.push(row);
 				return row;
