@@ -5,6 +5,21 @@ All notable changes to the FB2 Reader plugin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-30
+
+### Fixed
+
+- The table of contents now handles errors when Obsidian cannot bring
+  the selected book tab to the foreground.
+- Updated footnote rendering and settings handling to follow Obsidian's
+  plugin review guidelines while retaining support for versions before 1.13.
+
+### Changed
+
+- GitHub Actions now checks the release tag against the plugin version,
+  runs the tests, builds the plugin and generates provenance attestations
+  for `main.js`, `manifest.json` and `styles.css` before publishing a release.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added
