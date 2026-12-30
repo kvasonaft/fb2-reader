@@ -22,27 +22,45 @@ async function run() {
 	const totals: number[] = [];
 	for (const width of [288, 510, 288]) {
 		document.body.style.setProperty("--fb2-line-height", width === 288 ? "1" : "1.5");
+		document.body.style.setProperty("--fb2-font-size", width === 288 ? "16px" : "19px");
 		host.style.width = width + 52 + "px";
 		renderer.invalidate();
 		const count = await new Promise<number>(resolve => renderer.layoutFor(width, resolve));
 		totals.push(count);
 		check(count > 1, "no pages");
 		const seen = new Set<string>();
+		const lineHeight = parseFloat(getComputedStyle(book).lineHeight);
+		let previousLast = "";
+		let continuations = 0;
 		for (let i = 0; i < count; i++) {
 			renderer.show(i);
 			const footer = host.querySelector<HTMLElement>(".fb2-footer")!;
 			const box = host.querySelector(".fb2-clip")!.getBoundingClientRect();
-			if (!footer.hidden) check(box.bottom <= footer.getBoundingClientRect().top + 0.1, "overlap on " + i);
-			for (const label of footer.querySelectorAll(".fb2-note-number")) {
-				const text = label.textContent!;
-				if (text.includes("↳")) continue;
+			if (!footer.hidden) {
+				const rect = footer.getBoundingClientRect();
+				const expected = box.height ? lineHeight : 0;
+				check(Math.abs(rect.top - box.bottom - expected) < 0.1, "separator gap on " + i);
+				check(rect.bottom <= host.querySelector(".fb2-sheet")!.getBoundingClientRect().bottom + 0.1,
+					"footer overflow on " + i);
+			}
+			const parts = footer.querySelectorAll<HTMLElement>(".fb2-note-part");
+			for (const part of parts) {
+				const text = part.querySelector(".fb2-note-number")!.textContent!;
+				check(refs[+text]?.textContent === text, "wrong number on " + i);
+				if (part.dataset.continuation) {
+					check(part === parts[0] && previousLast === text, "out-of-order continuation on " + i);
+					continuations++;
+					continue;
+				}
 				check(!seen.has(text), "repeated note " + text);
 				seen.add(text);
 				const marker = refs[+text].getBoundingClientRect();
 				check(marker.top >= box.top - 0.1 && marker.bottom <= box.bottom + 0.1, "missing marker " + text);
 				check(renderer.pageOf(refs[+text]) === i, "incorrect destination " + text);
 			}
+			previousLast = footer.lastElementChild?.querySelector(".fb2-note-number")?.textContent ?? "";
 		}
+		check(continuations > 0, "no continuations tested");
 		check(seen.size === ids.length, "dropped notes");
 	}
 	check(totals[0] === totals[2], "unstable page count");
@@ -56,6 +74,7 @@ async function run() {
 		notes.open(marker, host);
 		const button = notes.sources.get("10")!.querySelector<HTMLButtonElement>(".fb2-return");
 		check(notes.visiting && !!button, "missing return button");
+		check(button!.textContent === "Вернуться к тексту", "wrong return label");
 		button!.click();
 		check(Math.abs(marker.getBoundingClientRect().top - before) <= 1, "wrong return position");
 		check(!notes.visiting && !button!.isConnected, "stale note state");

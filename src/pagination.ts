@@ -26,92 +26,85 @@ interface Cursor {
 	start: number;
 }
 
-// Allocate one line per note before distributing the remaining space. An
-// earlier, very long note must never displace the start of a later one.
+// All but the last note must finish here. The budget is a preference:
+// return the minimum required height even if it exceeds that budget.
 function allocate(queue: Cursor[], notes: Map<string, Line[]>, budget: number, gap: number) {
-	const parts = queue.map(({ id, start }) => {
-		const line = notes.get(id)![start];
-		return { id, start, end: start + 1, height: line.bottom - line.top };
-	});
-	let left = budget - gap * (parts.length - 1);
-	for (const part of parts) left -= part.height;
-	for (const part of parts) {
-		const rows = notes.get(part.id)!;
-		while (part.end < rows.length) {
-			const extra = rows[part.end].bottom - rows[part.end - 1].bottom;
-			if (extra > left) break;
-			left -= extra;
-			part.height += extra;
-			part.end++;
+	let height = 0;
+	const parts = queue.map(({ id, start }, i) => {
+		const rows = notes.get(id)!;
+		if (i) height += gap;
+		let end = rows.length;
+		if (i === queue.length - 1) {
+			end = start + 1;
+			while (end < rows.length && height + rows[end].bottom - rows[start].top <= budget) end++;
 		}
-	}
-	return { parts, height: budget - left };
+		const size = rows[end - 1].bottom - rows[start].top;
+		height += size;
+		return { id, start, end, height: size };
+	});
+	return { parts, height };
 }
 
 // A forward-only pass. Once a page is emitted no later placement can move
 // its markers. Null means the viewport cannot fit even the minimum unit.
 // The caller can then use the ordinary book layout with endnotes.
 export function paginate(lines: Line[], notes: Map<string, Line[]>, height: number,
-	rule: number, gap: number): Page[] | null {
+	rule: number, gap: number, lineHeight = 0): Page[] | null {
 	const pages: Page[] = [];
-	let pending: Cursor[] = [];
+	let pending: Cursor | undefined;
 	let at = 0;
-	while (at < lines.length || pending.length) {
+	while (at < lines.length || pending) {
 		const start = at;
 		const top = lines[start]?.top ?? 0;
-		const queue = pending.slice();
+		const queue: Cursor[] = pending ? [pending] : [];
 		const seen = new Set(queue.map(item => item.id));
-		const target = Math.max(0, height * 0.4 - rule);
-		let allocation = queue.length ? allocate(queue, notes, target, gap) : null;
-		let parts = allocation?.parts ?? [];
+		const target = height * 0.4 - rule;
+		let reserved = 0;
 		while (at < lines.length) {
-			const line = lines[at];
-			const body = line.bottom - top;
+			// A continuation can fill a page on its own, so the heading can
+			// wait for its first paragraph. On a fresh page allow oversized
+			// headings to split so the body always makes progress.
+			let end = at;
+			const canDefer = at === start ? !!pending : !lines[at - 1].keepNext;
+			if (canDefer) {
+				while (lines[end].keepNext && lines[end + 1]) end++;
+			}
+			const body = lines[end].bottom - top;
 			if (body > height) break;
 			const before = queue.length;
-			for (const id of line.refs ?? []) {
-				if (!seen.has(id) && notes.get(id)?.length) {
-					seen.add(id);
-					queue.push({ id, start: 0 });
-				}
-			}
-			if (queue.length !== before) allocation = allocate(queue, notes, target, gap);
-			const room = height - body - rule;
-			if (allocation && allocation.height > room) {
-				if (at > start || pending.length) break;
-				allocation = allocate(queue, notes, room, gap);
-				if (allocation.height > room) return null;
-			}
-			if (line.keepNext && at > start && !lines[at - 1].keepNext) {
-				// Look ahead through the heading and the first following line.
-				// Include any notes they introduce before committing the heading.
-				let end = at;
-				const future = queue.slice();
-				const ids = new Set(seen);
-				while (lines[end].keepNext && lines[end + 1]) {
-					end++;
-					for (const id of lines[end].refs ?? []) {
-						if (!ids.has(id) && notes.get(id)?.length) {
-							ids.add(id);
-							future.push({ id, start: 0 });
-						}
+			for (let i = at; i <= end; i++) {
+				for (const id of lines[i].refs ?? []) {
+					if (!seen.has(id) && notes.get(id)?.length) {
+						seen.add(id);
+						queue.push({ id, start: 0 });
 					}
 				}
-				const extra = future.length ? allocate(future, notes, target, gap).height + rule : 0;
-				if (lines[end].bottom - top + extra > height) break;
 			}
-			parts = allocation?.parts ?? [];
-			at++;
+			if (queue.length) {
+				const room = height - body - lineHeight - rule;
+				// A late marker can use less than the target. A new marker
+				// can exceed it if that finishes the previous note.
+				if (at === start || queue.length !== before) {
+					reserved = allocate(queue, notes, Math.min(target, room), gap).height;
+				}
+				if (reserved > room) {
+					queue.length = before;
+					break;
+				}
+			}
+			at = end + 1;
 		}
-		if (at === start) {
-			if (!pending.length) return null;
-			const full = allocate(pending, notes, height - rule, gap);
-			if (full.height > height - rule) return null;
-			parts = full.parts;
-		}
-		pages.push({ start, end: at, top, bottom: at === start ? top : lines[at - 1].bottom, notes: parts });
-		pending = parts.filter(p => p.end < notes.get(p.id)!.length)
-			.map(p => ({ id: p.id, start: p.end }));
+		if (at === start && !pending) return null;
+		const bottom = at === start ? top : lines[at - 1].bottom;
+		// Use spare space for the last note, including when the next
+		// marker was rejected. Note-only pages need no body spacing.
+		const room = height - (bottom - top) - rule - (at === start ? 0 : lineHeight);
+		const allocation = allocate(queue, notes, room, gap);
+		if (queue.length && allocation.height > room) return null;
+		pages.push({ start, end: at, top, bottom, notes: allocation.parts });
+		const last = allocation.parts[allocation.parts.length - 1];
+		pending = last && last.end < notes.get(last.id)!.length
+			? { id: last.id, start: last.end } : undefined;
 	}
 	return pages;
 }

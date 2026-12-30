@@ -89,7 +89,7 @@ interface Fb2Data {
 	settings: Fb2Settings;
 	// Whether the TOC panel has ever been added to the sidebar. It is put there
 	// once, for the first book ever opened; after that a panel the user closed
-	// stays closed, and the ribbon and the command bring it back.
+	// stays closed, and the command brings it back.
 	tocPanelCreated?: boolean;
 }
 
@@ -321,6 +321,7 @@ function copyId(from: Element, to: HTMLElement) {
 class Fb2View extends FileView {
 	// TOC entries of the current book; read by the Fb2TocView panel.
 	tocItems: TocItem[] = [];
+	tocLoading = false;
 
 	private plugin: Fb2ReaderPlugin;
 	private bookTitle = ""; // book title (used for the tab header)
@@ -470,6 +471,7 @@ class Fb2View extends FileView {
 		this.endReflow();
 		this.savePositionDebounced.run();
 		this.releaseLayout();
+		this.plugin.clearTocFor(this);
 		this.clearBinaries();
 		this.resizeObserver?.disconnect();
 		this.resizeObserver = null;
@@ -504,9 +506,18 @@ class Fb2View extends FileView {
 		this.endReflow(); // a cover must not carry over into the next book
 		container.addClass("fb2-reader"); // CSS class the styles target
 		this.tocItems = [];
+		this.tocLoading = true;
+		this.plugin.trackReader(this);
 
 		// Step 1: read the file from the vault as bytes.
-		const buf = await this.app.vault.readBinary(file);
+		let buf: ArrayBuffer;
+		try {
+			buf = await this.app.vault.readBinary(file);
+		} catch (error) {
+			if (pass !== this.loadPass) return;
+			this.plugin.clearTocFor(this);
+			throw error;
+		}
 		// The tab may have been closed, or sent to another book, while the file
 		// was being read. Everything below builds object URLs and DOM for a book
 		// nobody is looking at any more, and nothing would ever free them.
@@ -520,6 +531,7 @@ class Fb2View extends FileView {
 		// On a parse error DOMParser does not throw; it inserts a special
 		// <parsererror> tag into the document instead.
 		if (doc.querySelector("parsererror")) {
+			this.plugin.clearTocFor(this);
 			container.createEl("p", {
 				text: "Failed to parse the file: invalid XML.",
 				cls: "fb2-error",
@@ -527,9 +539,8 @@ class Fb2View extends FileView {
 			return;
 		}
 
-		// Step 4: collect images, start rendering the book and notify the
-		// plugin (so it opens the TOC panel). Rendering is sliced across
-		// frames; the reading position is restored when the queue drains.
+		// Step 4: collect images and start rendering. The TOC and reading
+		// position are ready only once the render queue drains.
 		this.collectBinaries(doc);
 		this.pageIndex = 0;
 		this.pageCount = 1;
@@ -541,7 +552,7 @@ class Fb2View extends FileView {
 		this.bookEl = container.createDiv({ cls: "fb2-book" });
 		this.applyModeClass();
 		this.renderBook(doc, this.bookEl);
-		this.plugin.onFb2Opened(this);
+		this.plugin.ensureTocPanel();
 	}
 
 	// Called when the file is closed: save the position and clean up
@@ -1189,7 +1200,8 @@ class Fb2View extends FileView {
 			return true;
 		});
 		this.lastBlock = blocks[blocks.length - 1] ?? null;
-		this.plugin.updateToc(this);
+		this.tocLoading = false;
+		this.plugin.refreshTocFor(this);
 		if (!this.isPaged()) {
 			if (this.file) this.restoreScrollPosition(this.plugin.getPosition(this.file.path)?.index ?? 0);
 			return;
@@ -1462,6 +1474,10 @@ class Fb2TocView extends ItemView {
 	// The reader whose TOC is currently shown (null — none).
 	private source: Fb2View | null = null;
 
+	constructor(leaf: WorkspaceLeaf, private plugin: Fb2ReaderPlugin) {
+		super(leaf);
+	}
+
 	getViewType(): string {
 		return VIEW_TYPE_TOC;
 	}
@@ -1475,12 +1491,8 @@ class Fb2TocView extends ItemView {
 	}
 
 	async onOpen(): Promise<void> {
-		this.render();
-	}
-
-	// Is this panel showing the TOC of the given reader?
-	sourceIs(view: Fb2View): boolean {
-		return this.source === view;
+		// A deferred sidebar tab may have missed every reader event.
+		this.setSource(this.plugin.tocSource);
 	}
 
 	// Called by the plugin when the active book changes; re-renders the panel.
@@ -1494,16 +1506,19 @@ class Fb2TocView extends ItemView {
 		el.empty();
 		el.addClass("fb2-toc");
 
-		if (!this.source || !this.source.tocItems.length) {
-			el.createEl("p", {
-				text: "Open an FB2 file to see its table of contents.",
-				cls: "fb2-toc-empty",
-			});
+		if (!this.source) {
+			el.createEl("p", { cls: "fb2-toc-empty", text: "Open an FB2 file to see its table of contents." });
 			return;
 		}
 
-		// Book title on top, then one row per heading.
 		el.createDiv({ cls: "fb2-toc-book", text: this.source.getDisplayText() });
+		if (this.source.tocLoading || !this.source.tocItems.length) {
+			el.createEl("p", {
+				cls: "fb2-toc-empty",
+				text: this.source.tocLoading ? "Loading book..." : "This book has no chapter headings.",
+			});
+			return;
+		}
 		for (const item of this.source.tocItems) {
 			// The row is a button in everything but tag name, so it says so and
 			// takes focus: a bare div with a click handler cannot be reached by
@@ -1568,7 +1583,7 @@ export default class Fb2ReaderPlugin extends Plugin {
 
 		// Tell Obsidian how to create our views...
 		this.registerView(VIEW_TYPE_FB2, (leaf) => new Fb2View(leaf, this));
-		this.registerView(VIEW_TYPE_TOC, (leaf) => new Fb2TocView(leaf));
+		this.registerView(VIEW_TYPE_TOC, (leaf) => new Fb2TocView(leaf, this));
 		// ...and that .fb2 files open in the reader.
 		this.registerExtensions(["fb2"], VIEW_TYPE_FB2);
 		this.addSettingTab(new Fb2SettingTab(this.app, this));
@@ -1590,15 +1605,17 @@ export default class Fb2ReaderPlugin extends Plugin {
 		this.addCommand({
 			id: "open-toc",
 			name: "Open table of contents",
-			callback: () => this.activateTocLeaf(),
+			callback: () => this.openToc(true),
 		});
 
 		// When the active tab changes to a reader, show its TOC in the panel.
 		this.registerEvent(
 			this.app.workspace.on("active-leaf-change", (leaf) => {
-				if (leaf?.view instanceof Fb2View) this.updateToc(leaf.view);
+				if (leaf?.view instanceof Fb2View) this.selectReader(leaf.view);
 			})
 		);
+
+		this.app.workspace.onLayoutReady(() => this.selectReader());
 
 		// A popout window starts with a fresh <body> that has none of our CSS
 		// variables or theme classes; re-apply the settings when a window opens
@@ -1623,6 +1640,7 @@ export default class Fb2ReaderPlugin extends Plugin {
 	// Called when the plugin is disabled: save data and remove every trace
 	// of our settings from <body> (CSS variables and theme classes).
 	onunload() {
+		this.tocReaders = [];
 		// Cancel before saving by hand: a debounced write landing after the plugin
 		// is gone would overwrite what we are about to put on disk.
 		this.saveDataDebounced.cancel();
@@ -1772,59 +1790,84 @@ export default class Fb2ReaderPlugin extends Plugin {
 
 	// --- TOC panel ---
 
-	// Called by the reader when it has opened a book: put the TOC panel in the
-	// right sidebar the first time round, then refresh it.
-	onFb2Opened(view: Fb2View) {
-		this.app.workspace.onLayoutReady(async () => {
-			await this.ensureTocPanelOnce();
-			this.updateToc(view);
-		});
+	// Most recently focused first. Sidebar focus must not displace a book,
+	// and a background render finishing must not change the selection.
+	private tocReaders: Fb2View[] = [];
+	private creatingToc?: Promise<WorkspaceLeaf>;
+
+	get tocSource(): Fb2View | null {
+		return this.tocReaders[0] ?? null;
 	}
 
-	// Adds the TOC panel to the right sidebar the first time a book is opened,
-	// and never again. Reopening it on every book undid the user's decision to
-	// close it; the ribbon and the "Open table of contents" command are the way
-	// back, and an existing panel is simply noted as done.
-	private async ensureTocPanelOnce() {
-		if (this.data.tocPanelCreated) return;
-		if (!this.app.workspace.getLeavesOfType(VIEW_TYPE_TOC).length) {
-			const leaf = this.app.workspace.getRightLeaf(false);
-			if (!leaf) return; // no sidebar to put it in; try again next time
-			await leaf.setViewState({ type: VIEW_TYPE_TOC, active: false });
-		}
-		this.data.tocPanelCreated = true;
-		this.saveDataDebounced();
+	trackReader(view: Fb2View) {
+		if (!this.tocReaders.includes(view)) this.tocReaders.push(view);
+		if (view === this.tocSource) this.refreshTocFor(view);
+		else this.selectReader();
 	}
 
-	// Shows the given reader's TOC in every TOC panel.
-	updateToc(view: Fb2View | null) {
+	private selectReader(view?: Fb2View) {
+		const workspace = this.app.workspace;
+		const reader = view ?? workspace.getActiveViewOfType(Fb2View) ?? workspace.getMostRecentLeaf()?.view;
+		if (!(reader instanceof Fb2View)) return;
+		const index = this.tocReaders.indexOf(reader);
+		if (index <= 0) return;
+		this.tocReaders.splice(index, 1);
+		this.tocReaders.unshift(reader);
+		this.refreshTocFor(reader);
+	}
+
+	refreshTocFor(view: Fb2View | null) {
+		if (view !== this.tocSource) return;
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_TOC)) {
 			if (leaf.view instanceof Fb2TocView) leaf.view.setSource(view);
 		}
 	}
 
-	// When a book closes, clear the panels that were showing its TOC.
 	clearTocFor(view: Fb2View) {
-		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_TOC)) {
-			if (leaf.view instanceof Fb2TocView && leaf.view.sourceIs(view)) {
-				leaf.view.setSource(null);
-			}
-		}
+		const index = this.tocReaders.indexOf(view);
+		if (index < 0) return;
+		this.tocReaders.splice(index, 1);
+		if (index === 0) this.refreshTocFor(this.tocSource);
 	}
 
-	// "Open table of contents" command: find (or create) the TOC panel,
-	// reveal it and fill it with the active book's contents.
-	private async activateTocLeaf() {
-		let leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE_TOC)[0];
-		if (!leaf) {
-			const right = this.app.workspace.getRightLeaf(false);
-			if (!right) return;
-			await right.setViewState({ type: VIEW_TYPE_TOC, active: true });
-			leaf = right;
+	// Only add a sidebar tab automatically once. Never reveal it on startup.
+	ensureTocPanel() {
+		if (this.data.tocPanelCreated) return;
+		this.app.workspace.onLayoutReady(() => {
+			if (this.tocSource && !this.data.tocPanelCreated) void this.openToc(false);
+		});
+	}
+
+	// Share creation between simultaneous book opens and the command.
+	private getTocLeaf() {
+		if (this.creatingToc) return this.creatingToc;
+		const workspace = this.app.workspace;
+		const existing = workspace.getLeavesOfType(VIEW_TYPE_TOC)[0];
+		if (existing) return existing;
+		const leaf = workspace.getRightLeaf(false);
+		if (!leaf) return null;
+		this.creatingToc = leaf.setViewState({ type: VIEW_TYPE_TOC, active: false })
+			.then(() => leaf)
+			.finally(() => { this.creatingToc = undefined; });
+		return this.creatingToc;
+	}
+
+	private async openToc(reveal: boolean) {
+		const workspace = this.app.workspace;
+		if (reveal) this.selectReader();
+		try {
+			const leaf = await this.getTocLeaf();
+			if (!leaf) return;
+			if (!this.data.tocPanelCreated) {
+				this.data.tocPanelCreated = true;
+				this.saveDataDebounced();
+			}
+			if (reveal) await workspace.revealLeaf(leaf);
+			// A different reader may have become active during the await.
+			if (leaf.view instanceof Fb2TocView) leaf.view.setSource(this.tocSource);
+		} catch (error) {
+			console.error("FB2 Reader could not open the table of contents", error);
 		}
-		await this.app.workspace.revealLeaf(leaf);
-		const active = this.app.workspace.getActiveViewOfType(Fb2View);
-		if (active) this.updateToc(active);
 	}
 }
 

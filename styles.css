@@ -371,8 +371,6 @@ body.fb2-theme-solarized-dark .fb2-reader a {
 }
 
 .fb2-footer {
-	position: absolute;
-	bottom: 0;
 	width: 100%;
 	padding-top: 8px;
 	border-top: 1px solid var(--text-muted);

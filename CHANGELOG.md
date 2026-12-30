@@ -5,6 +5,32 @@ All notable changes to the FB2 Reader plugin are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-30
+
+### Fixed
+
+- The table of contents now shows the active book's chapters the first
+  time you open the sidebar, even after Obsidian restores your tabs.
+  A book that finishes loading in the background no longer replaces
+  the current chapter list.
+- Opening several books at once no longer creates duplicate sidebar tabs.
+  Closing the current book returns the panel to the last active open book.
+- Pages without footnotes use the full text area. A reference near the
+  bottom of a page stays there if the first line of its note fits.
+- Only the last footnote on a page can continue onto the next page.
+  Earlier notes can use more than 40% of the page to finish in place.
+- A continued footnote no longer separates a chapter heading from the
+  first line of its opening paragraph.
+
+### Changed
+
+- The gap between the main text and the footnote separator is now one
+  line at the current font size and line spacing.
+- Continued footnotes show only their original number. The return button
+  in scroll mode now reads **Вернуться к тексту**.
+- The table of contents now distinguishes between a book that is still
+  loading, a book without chapter headings and no open book.
+
 ## [0.4.1] - 2026-12-30
 
 ### Fixed

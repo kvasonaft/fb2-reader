@@ -41,7 +41,7 @@ export class Footnotes {
 		const offset = marker.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
 		const button = section.createEl("button", {
 			cls: "fb2-return",
-			text: "↩ Вернуться к тексту",
+			text: "Вернуться к тексту",
 		});
 		this.origin = { marker, offset, button };
 		button.onclick = () => this.back(viewport);

@@ -6,7 +6,7 @@ An [Obsidian](https://obsidian.md) plugin for reading FictionBook (`.fb2`) files
 
 - **Reader view.** Open a `.fb2` file and it renders as a formatted book: cover, title page, authors, annotation, chapters, poems, quotes, footnotes, images, and tables.
 - **Page turns or continuous scrolling.** New installations open books one page at a time. Use the arrow keys, Page Up / Page Down, or tap the left or right half of the page. Change **Reading mode** in settings to switch layouts.
-- **Footnotes.** In paged mode, notes appear below the text on the page where they are referenced. A ↳ marks a continuation. In scroll mode, select a superscript to read the endnote, then use **↩ Вернуться к тексту** or Escape to return to the same marker.
+- **Footnotes.** In paged mode, notes appear below the text on the page where they are referenced. A single line of space separates the text from the footnote rule. Only the last note can continue on the next page, under its original number. In scroll mode, select a superscript to read the endnote, then use **Вернуться к тексту** or Escape to return to the same marker.
 - **Table of contents.** A side panel lists the chapters of the active book; click a chapter to go to it.
 - **Reading position.** The plugin remembers where you stopped in each book (up to 300 books) and takes you back there when you reopen it.
 - **Appearance settings.** Theme (light / dark / sepia / Solarized dark or follow Obsidian), font family, font size, line height, text color, and optional drop caps.
@@ -14,7 +14,7 @@ An [Obsidian](https://obsidian.md) plugin for reading FictionBook (`.fb2`) files
 
 ## Usage
 
-Put a `.fb2` file anywhere in your vault and click it — it opens in the reader. Use the **Open table of contents** command (or switch to a reader tab) to show the chapter panel.
+Put a `.fb2` file anywhere in your vault and click it — it opens in the reader. The first book adds a table of contents tab to the right sidebar without expanding it. The tab follows the last active book. If you close the tab, use **Open table of contents** to bring it back.
 
 The reader matches FB2 links with `type="note"` to sections in `<body name="notes">`. If the window is too small for a text line and its notes, or a block cannot be divided, the reader falls back to endnotes. Widen the window or reduce the font size to retry page-foot layout.
 

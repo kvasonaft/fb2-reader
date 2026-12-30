@@ -64,6 +64,7 @@ function* measure(root: HTMLElement): Generator<void, Line[]> {
 }
 
 interface Layout {
+	lineHeight: number;
 	pages: Page[];
 	bodyPages: number[];
 	sources: Map<string, HTMLElement>;
@@ -150,10 +151,11 @@ export class PageRenderer {
 	}
 
 	private compose(body: Line[], sources: Map<string, HTMLElement>, rows: Map<string, Line[]>, height: number) {
-		const pages = paginate(body, rows, height, RULE, GAP);
+		const lineHeight = parseFloat(this.book.ownerDocument.defaultView!.getComputedStyle(this.book).lineHeight);
+		const pages = paginate(body, rows, height, RULE, GAP, lineHeight);
 		if (!pages?.length) return null;
 		const bodyPages = pages.flatMap((p, i) => p.start < p.end ? [i] : []);
-		return { pages, bodyPages, sources, rows };
+		return { pages, bodyPages, sources, rows, lineHeight };
 	}
 
 	layoutFor(width: number, done: (count: number) => void) {
@@ -219,11 +221,12 @@ export class PageRenderer {
 		this.book.setCssStyles({ transform: `translateY(${-page.top}px)` });
 		this.footer.replaceChildren();
 		this.footer.hidden = !page.notes.length;
+		this.footer.setCssStyles({ marginTop: page.start < page.end ? `${this.layout.lineHeight}px` : "0" });
 		for (const part of page.notes) {
 			const box = this.footer.createDiv({ cls: "fb2-note-part" });
 			const label = box.createDiv({ cls: "fb2-note-number" });
-			label.textContent = this.notes.labels.get(part.id)! + (part.start ? "↳" : "");
-			if (part.start) label.title = "Продолжение";
+			label.textContent = this.notes.labels.get(part.id)!;
+			if (part.start) box.dataset.continuation = "true";
 			const clip = box.createDiv({ cls: "fb2-clip" });
 			clip.setCssStyles({ height: `${part.height}px` });
 			const text = sources.get(part.id)!.cloneNode(true) as HTMLElement;
