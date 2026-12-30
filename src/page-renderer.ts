@@ -4,13 +4,6 @@ import type { Footnotes } from "./footnotes";
 const RULE = 9; // border and padding in .fb2-footer
 const GAP = 6;
 
-function div(parent: HTMLElement, name: string) {
-	const el = parent.ownerDocument.createElement("div");
-	el.className = name;
-	parent.appendChild(el);
-	return el;
-}
-
 // Read actual text runs, not block rectangles. A paragraph can occupy many
 // pages. Superscripts and emphasis produce extra rectangles on the same line.
 function* measure(root: HTMLElement): Generator<void, Line[]> {
@@ -95,12 +88,11 @@ export class PageRenderer {
 	constructor(book: HTMLElement, notes: Footnotes) {
 		this.book = book;
 		this.notes = notes;
-		this.frame = div(book.parentElement!, "fb2-paper");
-		this.sheet = div(this.frame, "fb2-sheet");
-		this.clip = div(this.sheet, "fb2-clip");
-		this.clip.style.height = "0";
+		this.frame = book.parentElement!.createDiv({ cls: "fb2-paper" });
+		this.sheet = this.frame.createDiv({ cls: "fb2-sheet" });
+		this.clip = this.sheet.createDiv({ cls: "fb2-clip" });
 		this.clip.appendChild(book);
-		this.footer = div(this.sheet, "fb2-footer");
+		this.footer = this.sheet.createDiv({ cls: "fb2-footer" });
 		this.footer.hidden = true;
 	}
 
@@ -115,7 +107,7 @@ export class PageRenderer {
 		this.cancel();
 		this.frame.before(this.book);
 		this.frame.remove();
-		this.book.style.transform = "";
+		this.book.setCssStyles({ transform: "" });
 	}
 
 	invalidate() {
@@ -134,10 +126,10 @@ export class PageRenderer {
 		// page stays in place until its replacement is completely measured.
 		const flow = this.layout ? this.book.cloneNode(true) as HTMLElement : this.book;
 		if (flow !== this.book) {
-			flow.style.transform = "";
+			flow.setCssStyles({ transform: "" });
 			stage.appendChild(flow);
 		}
-		const bank = div(stage, "fb2-note-bank");
+		const bank = stage.createDiv({ cls: "fb2-note-bank" });
 		for (const id of this.notes.labels.keys()) {
 			const el = this.notes.copy(id);
 			bank.appendChild(el);
@@ -168,12 +160,14 @@ export class PageRenderer {
 		this.cancel();
 		const version = this.version;
 		const win = this.frame.ownerDocument.defaultView!;
-		const stage = this.staging = div(this.frame, "fb2-stage");
+		const stage = this.staging = this.frame.createDiv({ cls: "fb2-stage" });
 		const height = this.frame.clientHeight;
-		for (const el of this.layout ? [stage] : [stage, this.frame]) {
-			el.style.width = width + "px";
-			el.style.setProperty("--fb2-paper-height", height + "px");
-		}
+		const sizePage = (el: HTMLElement) => {
+			el.setCssStyles({ width: `${width}px` });
+			el.setCssProps({ "--fb2-paper-height": `${height}px` });
+		};
+		sizePage(stage);
+		if (!this.layout) sizePage(this.frame);
 		const work = this.build(stage, width, height);
 		const step = () => {
 			if (version !== this.version) return;
@@ -185,9 +179,8 @@ export class PageRenderer {
 					this.staging = undefined;
 					if (next.value) {
 						this.layout = next.value;
-						this.sheet.style.height = height + "px";
-						this.frame.style.width = width + "px";
-						this.frame.style.setProperty("--fb2-paper-height", height + "px");
+						this.sheet.setCssStyles({ height: `${height}px` });
+						sizePage(this.frame);
 					}
 					done(next.value?.pages.length ?? 0);
 					return;
@@ -222,19 +215,20 @@ export class PageRenderer {
 		if (!this.layout) return;
 		const { pages, sources, rows } = this.layout;
 		const page = pages[index];
-		this.clip.style.height = (page.bottom - page.top) + "px";
-		this.book.style.transform = "translateY(" + -page.top + "px)";
+		this.clip.setCssStyles({ height: `${page.bottom - page.top}px` });
+		this.book.setCssStyles({ transform: `translateY(${-page.top}px)` });
 		this.footer.replaceChildren();
 		this.footer.hidden = !page.notes.length;
 		for (const part of page.notes) {
-			const box = div(this.footer, "fb2-note-part");
-			const label = div(box, "fb2-note-number");
+			const box = this.footer.createDiv({ cls: "fb2-note-part" });
+			const label = box.createDiv({ cls: "fb2-note-number" });
 			label.textContent = this.notes.labels.get(part.id)! + (part.start ? "↳" : "");
 			if (part.start) label.title = "Продолжение";
-			const clip = div(box, "fb2-clip");
-			clip.style.height = part.height + "px";
+			const clip = box.createDiv({ cls: "fb2-clip" });
+			clip.setCssStyles({ height: `${part.height}px` });
 			const text = sources.get(part.id)!.cloneNode(true) as HTMLElement;
-			text.style.transform = "translateY(" + -rows.get(part.id)![part.start].top + "px)";
+			const top = rows.get(part.id)![part.start].top;
+			text.setCssStyles({ transform: `translateY(${-top}px)` });
 			clip.appendChild(text);
 		}
 	}

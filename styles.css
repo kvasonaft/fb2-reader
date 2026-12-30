@@ -342,6 +342,7 @@ body.fb2-theme-solarized-dark .fb2-reader a {
 }
 
 .fb2-clip {
+	height: 0; /* Collapsed until the first page has been measured. */
 	display: flow-root;
 	overflow: clip;
 }

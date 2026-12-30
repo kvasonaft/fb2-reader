@@ -8,4 +8,19 @@ ${readFileSync("styles.css","utf8")}</style>
 <body><div class="fb2-reader fb2-paged" style="width:340px;height:370px"><div class="fb2-book"></div></div>
 <script>window.onerror=(msg,url,line)=>document.title=msg+' at '+line;
 window.onunhandledrejection=e=>document.title=String(e.reason);
+// The standalone page runs without Obsidian's DOM extensions.
+Object.assign(HTMLElement.prototype, {
+	createEl(tag, { cls, text }) {
+		const child = this.ownerDocument.createElement(tag);
+		child.className = cls;
+		if (text) child.textContent = text;
+		this.appendChild(child);
+		return child;
+	},
+	createDiv(options) { return this.createEl("div", options); },
+	setCssStyles(styles) { Object.assign(this.style, styles); },
+	setCssProps(props) {
+		for (const [key, value] of Object.entries(props)) this.style.setProperty(key, value);
+	}
+});
 ${script}</script>`);

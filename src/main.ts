@@ -1516,11 +1516,14 @@ class Fb2TocView extends ItemView {
 			// Indentation grows with depth to show chapter nesting.
 			row.setCssStyles({ paddingLeft: `${(item.depth - 1) * 14 + 6}px` });
 			// Reveal the book tab and scroll to the chapter.
-			const open = async () => {
+			const open = () => {
 				const src = this.source;
 				if (!src) return;
-				await this.app.workspace.revealLeaf(src.leaf);
-				if (src === this.source && item.el.isConnected) src.revealElement(item.el);
+				this.app.workspace.revealLeaf(src.leaf)
+					.then(() => {
+						if (src === this.source && item.el.isConnected) src.revealElement(item.el);
+					})
+					.catch((error: unknown) => console.error("FB2 Reader could not open the chapter", error));
 			};
 			row.addEventListener("click", open);
 			row.addEventListener("keydown", (e) => {
@@ -1552,7 +1555,7 @@ export default class Fb2ReaderPlugin extends Plugin {
 		// Load persisted data (data.json). Object.assign layers the stored
 		// settings over the defaults, so fields added in a plugin update
 		// still get values.
-		const previous = await this.loadData();
+		const previous: unknown = await this.loadData();
 		const stored = (previous ?? {}) as LegacyFb2Data;
 		// Older installations with no explicit preference used continuous scroll.
 		const defaults = previous == null ? DEFAULT_SETTINGS : { ...DEFAULT_SETTINGS, readingMode: "scroll" as const };
@@ -1936,11 +1939,11 @@ class Fb2SettingTab extends PluginSettingTab {
 
 	// Re-render the tab. SettingTab.update() exists only on Obsidian 1.13+
 	// (above our minAppVersion), so it is looked up at runtime; older
-	// versions re-render through display().
+	// versions use the imperative renderer directly.
 	private refreshTab(): void {
 		const tab = this as unknown as { update?: () => void };
 		if (typeof tab.update === "function") tab.update();
-		else this.display();
+		else void this.render();
 	}
 
 	getControlValue(key: string): unknown {
@@ -2205,7 +2208,7 @@ class Fb2SettingTab extends PluginSettingTab {
 			btn.setButtonText("Reset to defaults").onClick(() => {
 				Object.assign(this.plugin.fb2Settings, DEFAULT_SETTINGS);
 				this.plugin.saveSettings();
-				this.display();
+				this.refreshTab();
 			})
 		);
 	}

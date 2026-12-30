@@ -39,11 +39,11 @@ export class Footnotes {
 		if (!section) return;
 		this.clear();
 		const offset = marker.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-		const button = section.ownerDocument.createElement("button");
-		button.className = "fb2-return";
-		button.textContent = "↩ Вернуться к тексту";
+		const button = section.createEl("button", {
+			cls: "fb2-return",
+			text: "↩ Вернуться к тексту",
+		});
 		this.origin = { marker, offset, button };
-		section.appendChild(button);
 		button.onclick = () => this.back(viewport);
 		button.focus({ preventScroll: true });
 		section.scrollIntoView({ block: "start" });
